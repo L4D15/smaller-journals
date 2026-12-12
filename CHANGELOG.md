@@ -1,4 +1,4 @@
-# Unreleased
+# 1.2.0
 
 -   Collapsed sidebar peek: hovering over a collapsed page sidebar shows it expanded on top of the pages, without resizing the journal. Client setting to turn it off. With it enabled, the collapsed sidebar hides its expand and previous / next buttons, which show while peeking.
 -   Fix: inline page editing failed to save text pages, because ProseMirror's collaboration callbacks went to the page's own (closed) sheet. "Save Entry" now always saves and leaves edit mode, even without changes.
