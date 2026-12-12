@@ -94,3 +94,14 @@
         gap: 8px;
     }
 }
+
+/*
+ * Content link live preview: the raw text of a link is hidden while its widget (the rendered link) is shown.
+ */
+.editor.prosemirror .smaller-journals-link-source {
+    display: none;
+}
+
+.editor.prosemirror .smaller-journals-link {
+    cursor: var(--cursor-pointer);
+}

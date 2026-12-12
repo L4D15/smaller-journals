@@ -1,4 +1,5 @@
 import '../styles/smaller-journals.scss';
+import { buildLinkPreviewPlugin } from './link-preview.mjs';
 
 const MODULE_ID = 'smaller-journals';
 
@@ -40,6 +41,14 @@ function registerSettings() {
     game.settings.register(MODULE_ID, 'inlineEditing', {
         name: `${t('inlineEditing')}.Name`,
         hint: `${t('inlineEditing')}.Hint`,
+        scope: 'client',
+        config: true,
+        type: Boolean,
+        default: true,
+    });
+    game.settings.register(MODULE_ID, 'linkPreview', {
+        name: `${t('linkPreview')}.Name`,
+        hint: `${t('linkPreview')}.Hint`,
         scope: 'client',
         config: true,
         type: Boolean,
@@ -238,6 +247,43 @@ function patchInlineEditing() {
     // The editPage action holds a reference to the original method.
     JournalEntrySheet.DEFAULT_OPTIONS.actions.editPage = proto._onEditPage;
 
+    // Add Page: create the page without opening its sheet, then edit it inside the journal.
+    const createPageDialog = proto.createPageDialog;
+    proto.createPageDialog = async function (...args) {
+        if (!setting('inlineEditing'))
+            return createPageDialog.apply(this, args);
+
+        // createPageDialog calls createDialog synchronously: override it for this call only,
+        // so it doesn't render the new page's sheet.
+        const cls = foundry.documents.JournalEntryPage.implementation;
+        const hadOwn = Object.hasOwn(cls, 'createDialog');
+        const createDialog = cls.createDialog;
+        cls.createDialog = function (data, createOptions = {}, ...rest) {
+            return createDialog.call(
+                this,
+                data,
+                { ...createOptions, renderSheet: false },
+                ...rest
+            );
+        };
+        let result;
+        try {
+            result = createPageDialog.apply(this, args);
+        } finally {
+            if (hadOwn) cls.createDialog = createDialog;
+            else delete cls.createDialog;
+        }
+
+        const page = await result;
+        if (!(page instanceof foundry.documents.JournalEntryPage)) return page;
+        const sheetClass = page._getSheetClass();
+        if (sheetClass?.isV2) await openInlineEditor(this, page, sheetClass);
+        else page.sheet.render(true);
+        return page;
+    };
+    JournalEntrySheet.DEFAULT_OPTIONS.actions.createPage =
+        proto.createPageDialog;
+
     // Journal re-renders replace the pages part: keep the editor in place.
     const onRender = proto._onRender;
     proto._onRender = async function (context, options) {
@@ -269,10 +315,39 @@ function patchInlineEditing() {
 }
 
 /* -------------------------------------------- */
+/*  Content link live preview                   */
+/* -------------------------------------------- */
+
+/** Adds the content link live preview to the ProseMirror editor of text pages. */
+function patchLinkPreview() {
+    const { JournalEntryPageProseMirrorSheet } =
+        foundry.applications.sheets.journal;
+    const onConfigurePlugins =
+        JournalEntryPageProseMirrorSheet.prototype._onConfigurePlugins;
+    JournalEntryPageProseMirrorSheet.prototype._onConfigurePlugins = function (
+        event
+    ) {
+        onConfigurePlugins.call(this, event);
+        if (!setting('linkPreview')) return;
+        try {
+            event.plugins.smallerJournalsLinkPreview = buildLinkPreviewPlugin(
+                this.page
+            );
+        } catch (err) {
+            console.error(
+                `${MODULE_ID} | Content link preview unavailable`,
+                err
+            );
+        }
+    };
+}
+
+/* -------------------------------------------- */
 
 Hooks.once('init', () => {
     registerSettings();
     applyCssVariables();
     patchJournalSheets();
     patchInlineEditing();
+    patchLinkPreview();
 });
