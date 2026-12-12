@@ -1,4 +1,5 @@
 import '../styles/smaller-journals.scss';
+import { buildLinkPreviewPlugin } from './link-preview.mjs';
 
 const MODULE_ID = 'smaller-journals';
 
@@ -37,6 +38,22 @@ function registerSettings() {
     });
     numberSetting('pageWidth', 550, 300, 1600);
     numberSetting('minWidth', 400, 300, 680, applyCssVariables);
+    game.settings.register(MODULE_ID, 'inlineEditing', {
+        name: `${t('inlineEditing')}.Name`,
+        hint: `${t('inlineEditing')}.Hint`,
+        scope: 'client',
+        config: true,
+        type: Boolean,
+        default: true,
+    });
+    game.settings.register(MODULE_ID, 'linkPreview', {
+        name: `${t('linkPreview')}.Name`,
+        hint: `${t('linkPreview')}.Hint`,
+        scope: 'client',
+        config: true,
+        type: Boolean,
+        default: true,
+    });
 }
 
 /** Exposes the CSS-related settings as variables on :root, used by the module stylesheet. */
@@ -105,9 +122,232 @@ function patchJournalSheets() {
 }
 
 /* -------------------------------------------- */
+/*  Inline page editing                         */
+/* -------------------------------------------- */
+
+/** Class added to a journal sheet while one of its pages is being edited inline. */
+const EDITING_CLASS = 'smaller-journals-editing';
+
+/** Class added to the root element of an inline page editor. */
+const EDITOR_CLASS = 'smaller-journals-inline-editor';
+
+/**
+ * The page editor currently open inside each journal sheet.
+ * @type {WeakMap<JournalEntrySheet, JournalEntryPageSheet>}
+ */
+const inlineEditors = new WeakMap();
+
+/**
+ * Opens a page in edit mode inside the journal sheet, taking the place of the page content,
+ * instead of in its own window.
+ */
+async function openInlineEditor(journal, page, sheetClass) {
+    const current = inlineEditors.get(journal);
+    if (current?.document === page) return;
+    if (current) await closeInlineEditor(journal);
+
+    // In single page mode, show the edited page first, so the sidebar highlights it.
+    if (!journal.isMultiple && journal.pageId !== page.id) {
+        await journal.render({ pageId: page.id });
+    }
+
+    const editor = new sheetClass({
+        id: '{id}-smaller-journals-edit',
+        document: page,
+        mode: 'edit',
+        window: { frame: false, positioned: false },
+    });
+    inlineEditors.set(journal, editor);
+    editor.addEventListener(
+        'close',
+        () => onInlineEditorClosed(journal, editor),
+        {
+            once: true,
+        }
+    );
+
+    // Framed text sheets refuse to re-render while there are unsaved changes, but frameless ones
+    // always re-render: keep the framed behaviour so remote updates don't discard what's being typed.
+    const canRender = editor._canRender;
+    editor._canRender = function (options) {
+        if (this.rendered && !options.resync && this._isEditorDirty?.())
+            return false;
+        return canRender.call(this, options);
+    };
+
+    // The footer button ("Save Entry") saves and goes back to the page view.
+    // Changes submitted on the fly (submitOnChange) keep the editor open.
+    const onSubmitForm = editor._onSubmitForm;
+    editor._onSubmitForm = async function (formConfig, event) {
+        await onSubmitForm.call(this, formConfig, event);
+        if (event.type === 'submit' && event.submitter)
+            closeInlineEditor(journal);
+    };
+
+    try {
+        await editor.render({ force: true });
+    } catch (err) {
+        inlineEditors.delete(journal);
+        throw err;
+    }
+    if (inlineEditors.get(journal) !== editor || !editor.element) return;
+
+    // The editor is a form nested in the journal form: its change and submit events must not
+    // reach the journal, which would submit itself too.
+    editor.element.classList.add(EDITOR_CLASS);
+    for (const type of ['change', 'submit']) {
+        editor.element.addEventListener(type, (event) =>
+            event.stopPropagation()
+        );
+    }
+    mountInlineEditor(journal);
+}
+
+/** Places the journal's inline editor next to the pages part, which the stylesheet hides. */
+function mountInlineEditor(journal) {
+    const editor = inlineEditors.get(journal);
+    const pages = journal.parts?.pages;
+    if (!editor?.element || !pages) return;
+    if (pages.nextElementSibling !== editor.element)
+        pages.after(editor.element);
+    journal.element.classList.add(EDITING_CLASS);
+}
+
+/** Closes the journal's inline editor, going back to the page view. Closing saves pending changes. */
+async function closeInlineEditor(journal, options = {}) {
+    const editor = inlineEditors.get(journal);
+    if (!editor) return;
+    inlineEditors.delete(journal);
+    journal.element?.classList.remove(EDITING_CLASS);
+    await editor.close({ animate: false, ...options });
+}
+
+/** Cleans up when an inline editor closes on its own (e.g. its page was deleted). */
+function onInlineEditorClosed(journal, editor) {
+    if (inlineEditors.get(journal) !== editor) return;
+    inlineEditors.delete(journal);
+    journal.element?.classList.remove(EDITING_CLASS);
+}
+
+function patchInlineEditing() {
+    const { JournalEntrySheet } = foundry.applications.sheets.journal;
+    const proto = JournalEntrySheet.prototype;
+
+    // Edit page: open the editor inside the journal. App V1 page sheets keep their own window.
+    const onEditPage = proto._onEditPage;
+    proto._onEditPage = function (event, target) {
+        if (!setting('inlineEditing'))
+            return onEditPage.call(this, event, target);
+        const { pageId } = target.closest('[data-page-id]').dataset;
+        const page = this.entry.pages.get(pageId);
+        const sheetClass = page?._getSheetClass();
+        if (!sheetClass?.isV2) return onEditPage.call(this, event, target);
+        return openInlineEditor(this, page, sheetClass);
+    };
+    // The editPage action holds a reference to the original method.
+    JournalEntrySheet.DEFAULT_OPTIONS.actions.editPage = proto._onEditPage;
+
+    // Add Page: create the page without opening its sheet, then edit it inside the journal.
+    const createPageDialog = proto.createPageDialog;
+    proto.createPageDialog = async function (...args) {
+        if (!setting('inlineEditing'))
+            return createPageDialog.apply(this, args);
+
+        // createPageDialog calls createDialog synchronously: override it for this call only,
+        // so it doesn't render the new page's sheet.
+        const cls = foundry.documents.JournalEntryPage.implementation;
+        const hadOwn = Object.hasOwn(cls, 'createDialog');
+        const createDialog = cls.createDialog;
+        cls.createDialog = function (data, createOptions = {}, ...rest) {
+            return createDialog.call(
+                this,
+                data,
+                { ...createOptions, renderSheet: false },
+                ...rest
+            );
+        };
+        let result;
+        try {
+            result = createPageDialog.apply(this, args);
+        } finally {
+            if (hadOwn) cls.createDialog = createDialog;
+            else delete cls.createDialog;
+        }
+
+        const page = await result;
+        if (!(page instanceof foundry.documents.JournalEntryPage)) return page;
+        const sheetClass = page._getSheetClass();
+        if (sheetClass?.isV2) await openInlineEditor(this, page, sheetClass);
+        else page.sheet.render(true);
+        return page;
+    };
+    JournalEntrySheet.DEFAULT_OPTIONS.actions.createPage =
+        proto.createPageDialog;
+
+    // Journal re-renders replace the pages part: keep the editor in place.
+    const onRender = proto._onRender;
+    proto._onRender = async function (context, options) {
+        await onRender.call(this, context, options);
+        mountInlineEditor(this);
+    };
+
+    // Going to another page closes the editor (saving it).
+    const setCurrentPage = proto._setCurrentPage;
+    proto._setCurrentPage = function (options) {
+        setCurrentPage.call(this, options);
+        const editor = inlineEditors.get(this);
+        if (editor && !this.isMultiple && editor.document.id !== this.pageId) {
+            closeInlineEditor(this);
+        }
+    };
+    const goToPage = proto.goToPage;
+    proto.goToPage = function (pageId, options) {
+        const editor = inlineEditors.get(this);
+        if (editor && editor.document.id !== pageId) closeInlineEditor(this);
+        return goToPage.call(this, pageId, options);
+    };
+
+    const onClose = proto._onClose;
+    proto._onClose = function (options) {
+        onClose.call(this, options);
+        closeInlineEditor(this);
+    };
+}
+
+/* -------------------------------------------- */
+/*  Content link live preview                   */
+/* -------------------------------------------- */
+
+/** Adds the content link live preview to the ProseMirror editor of text pages. */
+function patchLinkPreview() {
+    const { JournalEntryPageProseMirrorSheet } =
+        foundry.applications.sheets.journal;
+    const onConfigurePlugins =
+        JournalEntryPageProseMirrorSheet.prototype._onConfigurePlugins;
+    JournalEntryPageProseMirrorSheet.prototype._onConfigurePlugins = function (
+        event
+    ) {
+        onConfigurePlugins.call(this, event);
+        if (!setting('linkPreview')) return;
+        try {
+            event.plugins.smallerJournalsLinkPreview = buildLinkPreviewPlugin(
+                this.page
+            );
+        } catch (err) {
+            console.error(
+                `${MODULE_ID} | Content link preview unavailable`,
+                err
+            );
+        }
+    };
+}
+
+/* -------------------------------------------- */
 
 Hooks.once('init', () => {
     registerSettings();
     applyCssVariables();
     patchJournalSheets();
+    patchInlineEditing();
+    patchLinkPreview();
 });

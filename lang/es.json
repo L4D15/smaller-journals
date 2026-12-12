@@ -20,6 +20,14 @@
             "minWidth": {
                 "Name": "Ancho mínimo de los diarios",
                 "Hint": "Ancho mínimo (px) al que se puede reducir un diario. Foundry usa 680 por defecto."
+            },
+            "inlineEditing": {
+                "Name": "Editar las páginas dentro del diario",
+                "Hint": "Si está activado, al editar una página el editor se abre dentro de la ventana del diario, en lugar de la página, en vez de en una ventana aparte. \"Guardar entrada\" guarda y vuelve a la página."
+            },
+            "linkPreview": {
+                "Name": "Vista previa de los enlaces",
+                "Hint": "Si está activado, los enlaces a documentos de Foundry (@UUID[...]{...}) se ven en el editor de páginas como enlaces normales, y se despliegan a su texto mientras el cursor está en ellos. Haz clic en un enlace para editarlo; Ctrl/Cmd + clic lo abre."
             }
         }
     }
