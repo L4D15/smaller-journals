@@ -1,4 +1,4 @@
-# Unreleased
+# 1.1.0
 
 -   Inline page editing: editing a page opens the editor inside the journal, in place of the page, instead of in a separate window. Enabled by default, with a client setting to turn it off. Pages whose sheet is still App V1 keep opening in their own window.
 -   New pages created with "Add Page" open straight in the inline editor.
