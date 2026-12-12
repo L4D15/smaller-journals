@@ -20,6 +20,10 @@
             "minWidth": {
                 "Name": "Minimum journal width",
                 "Hint": "Minimum width (px) a journal can be resized to. Foundry's default is 680."
+            },
+            "inlineEditing": {
+                "Name": "Edit pages inside the journal",
+                "Hint": "When enabled, editing a page opens the editor inside the journal window, in place of the page, instead of in a separate window. \"Save Entry\" saves and goes back to the page."
             }
         }
     }

@@ -43,3 +43,54 @@
     .ownership-viewer {
     display: none;
 }
+
+/*
+ * Inline page editing: while a page is edited inside the journal, the editor takes the place of
+ * the page content (the pages part), keeping the sidebar.
+ */
+.application.sheet.journal-entry.smaller-journals-editing
+    > .window-content
+    > [data-application-part='pages'] {
+    display: none;
+}
+
+.application.sheet.journal-entry .smaller-journals-inline-editor {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    gap: 0.5rem;
+    padding: 0.5rem 1rem;
+    background: var(--background);
+    border-radius: 6px 0 0 0;
+    overflow: hidden;
+
+    /* Core's edit layout for page sheets (.sheet.journal-entry-page) expects a window frame. */
+    .journal-header {
+        display: flex;
+        flex-direction: row;
+        flex-wrap: wrap;
+        gap: 0.5rem;
+
+        .page-metadata {
+            flex: 0 0 100%;
+            gap: 1rem;
+
+            > div.flexrow {
+                max-width: 25%;
+                gap: 0.5rem;
+            }
+        }
+    }
+
+    .editor.prosemirror {
+        flex: 1;
+        min-height: 0;
+    }
+
+    .form-footer {
+        flex: none;
+        gap: 8px;
+    }
+}
