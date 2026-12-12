@@ -8,6 +8,7 @@ Opens journals in FoundryVTT with a smaller width, without stopping you from res
 -   Journals can still be resized freely, down to a configurable minimum width (Foundry forces 680px).
 -   Optionally open journals with the page sidebar collapsed.
 -   Configurable sidebar width.
+-   Hovering over a collapsed sidebar shows it expanded on top of the pages, without resizing the journal (can be turned off).
 -   Edit pages inside the journal window, in place of the page, instead of in a separate window (can be turned off). "Save Entry" saves and goes back to the page; changing page or closing the journal also saves.
 
 All settings are per client, so each player can pick their own.

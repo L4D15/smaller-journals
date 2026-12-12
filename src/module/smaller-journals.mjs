@@ -1,5 +1,6 @@
 import '../styles/smaller-journals.scss';
 import { buildLinkPreviewPlugin } from './link-preview.mjs';
+import { patchSidebarPeek } from './sidebar-peek.mjs';
 
 const MODULE_ID = 'smaller-journals';
 
@@ -38,6 +39,15 @@ function registerSettings() {
     });
     numberSetting('pageWidth', 550, 300, 1600);
     numberSetting('minWidth', 400, 300, 680, applyCssVariables);
+    game.settings.register(MODULE_ID, 'sidebarPeek', {
+        name: `${t('sidebarPeek')}.Name`,
+        hint: `${t('sidebarPeek')}.Hint`,
+        scope: 'client',
+        config: true,
+        type: Boolean,
+        default: true,
+        onChange: applyCssVariables,
+    });
     game.settings.register(MODULE_ID, 'inlineEditing', {
         name: `${t('inlineEditing')}.Name`,
         hint: `${t('inlineEditing')}.Hint`,
@@ -66,6 +76,11 @@ function applyCssVariables() {
     root.setProperty(
         '--smaller-journals-min-width',
         `${setting('minWidth')}px`
+    );
+    // With the peek enabled, the collapsed sidebar hides its expand button: it shows while peeking.
+    document.body.classList.toggle(
+        'smaller-journals-sidebar-peek',
+        setting('sidebarPeek')
     );
 }
 
@@ -138,6 +153,21 @@ const EDITOR_CLASS = 'smaller-journals-inline-editor';
 const inlineEditors = new WeakMap();
 
 /**
+ * The open inline editors by page UUID, to route ProseMirror collaboration callbacks to them.
+ * @type {Map<string, JournalEntryPageSheet>}
+ */
+const inlineEditorsByPage = new Map();
+
+/** Forgets an inline editor. */
+function forgetInlineEditor(journal, editor) {
+    if (inlineEditors.get(journal) === editor) inlineEditors.delete(journal);
+    if (inlineEditorsByPage.get(editor.document.uuid) === editor) {
+        inlineEditorsByPage.delete(editor.document.uuid);
+    }
+    journal.element?.classList.remove(EDITING_CLASS);
+}
+
+/**
  * Opens a page in edit mode inside the journal sheet, taking the place of the page content,
  * instead of in its own window.
  */
@@ -158,6 +188,7 @@ async function openInlineEditor(journal, page, sheetClass) {
         window: { frame: false, positioned: false },
     });
     inlineEditors.set(journal, editor);
+    inlineEditorsByPage.set(page.uuid, editor);
     editor.addEventListener(
         'close',
         () => onInlineEditorClosed(journal, editor),
@@ -175,19 +206,10 @@ async function openInlineEditor(journal, page, sheetClass) {
         return canRender.call(this, options);
     };
 
-    // The footer button ("Save Entry") saves and goes back to the page view.
-    // Changes submitted on the fly (submitOnChange) keep the editor open.
-    const onSubmitForm = editor._onSubmitForm;
-    editor._onSubmitForm = async function (formConfig, event) {
-        await onSubmitForm.call(this, formConfig, event);
-        if (event.type === 'submit' && event.submitter)
-            closeInlineEditor(journal);
-    };
-
     try {
         await editor.render({ force: true });
     } catch (err) {
-        inlineEditors.delete(journal);
+        forgetInlineEditor(journal, editor);
         throw err;
     }
     if (inlineEditors.get(journal) !== editor || !editor.element) return;
@@ -200,6 +222,20 @@ async function openInlineEditor(journal, page, sheetClass) {
             event.stopPropagation()
         );
     }
+    // The footer button ("Save Entry") saves and goes back to the page view. It is handled on its click
+    // (also dispatched by Enter in a field) instead of on the form submit event, which the browser skips when
+    // a field fails validation. Changes submitted on the fly (submitOnChange) keep the editor open.
+    editor.element.addEventListener('click', (event) => {
+        if (!event.target.closest('.form-footer button[type="submit"]')) return;
+        event.preventDefault();
+        closeInlineEditor(journal, { keepOnError: true });
+    });
+    // The text editor's own save (the toolbar disk button and Ctrl+S) also leaves edit mode. Its "save" event
+    // fires before the editor stores its new value, so closing waits for core to finish handling it.
+    editor.element.addEventListener('save', (event) => {
+        if (!event.target.closest?.('prose-mirror')) return;
+        setTimeout(() => closeInlineEditor(journal, { keepOnError: true }));
+    });
     mountInlineEditor(journal);
 }
 
@@ -213,25 +249,42 @@ function mountInlineEditor(journal) {
     journal.element.classList.add(EDITING_CLASS);
 }
 
-/** Closes the journal's inline editor, going back to the page view. Closing saves pending changes. */
-async function closeInlineEditor(journal, options = {}) {
+/**
+ * Saves the journal's inline editor and closes it, going back to the page view.
+ * @param {object} [options]
+ * @param {boolean} [options.keepOnError]  If saving fails, keep editing instead of closing.
+ */
+async function closeInlineEditor(journal, { keepOnError = false } = {}) {
     const editor = inlineEditors.get(journal);
     if (!editor) return;
-    inlineEditors.delete(journal);
-    journal.element?.classList.remove(EDITING_CLASS);
-    await editor.close({ animate: false, ...options });
+
+    // Save explicitly, whether or not there are changes: closing must not depend on the form submit flow.
+    if (editor.rendered && editor.isEditable) {
+        try {
+            await editor.submit();
+        } catch (err) {
+            ui.notifications.error(err.message, { console: false });
+            console.error(err);
+            if (keepOnError) return;
+        }
+    }
+
+    if (inlineEditors.get(journal) !== editor) return;
+    forgetInlineEditor(journal, editor);
+    await editor.close({ animate: false });
 }
 
 /** Cleans up when an inline editor closes on its own (e.g. its page was deleted). */
 function onInlineEditorClosed(journal, editor) {
     if (inlineEditors.get(journal) !== editor) return;
-    inlineEditors.delete(journal);
-    journal.element?.classList.remove(EDITING_CLASS);
+    forgetInlineEditor(journal, editor);
 }
 
 function patchInlineEditing() {
     const { JournalEntrySheet } = foundry.applications.sheets.journal;
     const proto = JournalEntrySheet.prototype;
+
+    patchCollaborationCallbacks();
 
     // Edit page: open the editor inside the journal. App V1 page sheets keep their own window.
     const onEditPage = proto._onEditPage;
@@ -314,6 +367,40 @@ function patchInlineEditing() {
     };
 }
 
+/**
+ * Core's collaborative ProseMirror editor reports to the page's own sheet (page.sheet): new steps from the server,
+ * resyncs... While the page is edited inline, that sheet isn't rendered (it has no form, and _onNewSteps throws
+ * before the steps are applied, so nothing gets saved), and a resync would open it in its own window.
+ * Route those callbacks to the inline editor instead.
+ */
+function patchCollaborationCallbacks() {
+    const { JournalEntryPageProseMirrorSheet } =
+        foundry.applications.sheets.journal;
+    const proto = JournalEntryPageProseMirrorSheet.prototype;
+
+    /** The inline editor that stands in for this sheet, if it isn't rendered itself. */
+    const standIn = (sheet) => {
+        const editor = inlineEditorsByPage.get(sheet.document?.uuid);
+        return editor && editor !== sheet && !sheet.rendered ? editor : null;
+    };
+
+    const onNewSteps = proto._onNewSteps;
+    proto._onNewSteps = function (...args) {
+        const editor = standIn(this);
+        if (editor) return editor._onNewSteps(...args);
+        if (!this.form) return;
+        return onNewSteps.apply(this, args);
+    };
+
+    const render = proto.render;
+    proto.render = function (options, _options) {
+        const renderOptions = typeof options === 'object' ? options : _options;
+        const editor = renderOptions?.resync ? standIn(this) : null;
+        if (editor) return editor.render({ force: true, resync: true });
+        return render.call(this, options, _options);
+    };
+}
+
 /* -------------------------------------------- */
 /*  Content link live preview                   */
 /* -------------------------------------------- */
@@ -350,4 +437,5 @@ Hooks.once('init', () => {
     patchJournalSheets();
     patchInlineEditing();
     patchLinkPreview();
+    patchSidebarPeek(() => setting('sidebarPeek'));
 });

@@ -13,6 +13,10 @@
                 "Name": "Open with collapsed sidebar",
                 "Hint": "When enabled, journals open with the page sidebar collapsed."
             },
+            "sidebarPeek": {
+                "Name": "Peek collapsed sidebar on hover",
+                "Hint": "When enabled, hovering over a collapsed page sidebar shows it expanded on top of the pages, without resizing the journal, to quickly find a page. Its expand button and its previous / next page buttons then only show while it is peeked."
+            },
             "pageWidth": {
                 "Name": "Initial standalone page width",
                 "Hint": "Width (px) a journal page opens with in its own window (e.g. when editing it). Foundry's default is 600."

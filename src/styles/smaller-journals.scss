@@ -38,7 +38,7 @@
  * Its own rule uses the V1 sheet selector (aside.journal-sidebar.collapsed), which doesn't match V2 sheets.
  */
 .application.sheet.journal-entry:not(.expanded)
-    .journal-sidebar
+    .journal-sidebar:not(.smaller-journals-peek-content)
     .page-heading
     .ownership-viewer {
     display: none;
@@ -89,6 +89,17 @@
         min-height: 0;
     }
 
+    /*
+     * Core styles pages inside a journal (.sheet.journal-entry .journal-entry-page) with cursor: text on
+     * paragraphs and headings, and cursor: pointer on images. On pointerdown, core swaps the cursor of the
+     * pressed element for its "-down" variant through its style attribute: ProseMirror sees that as an external
+     * change and redraws the node before mousedown, so the click loses the caret. Undo those cursors here, as in
+     * the standalone page sheet.
+     */
+    :is(h1, h2, h3, h4, h5, h6, p, blockquote, img) {
+        cursor: auto;
+    }
+
     .form-footer {
         flex: none;
         gap: 8px;
@@ -104,4 +115,152 @@
 
 .editor.prosemirror .smaller-journals-link {
     cursor: var(--cursor-pointer);
+}
+
+/*
+ * Collapsed sidebar peek: hovering over a collapsed sidebar shows it expanded, overlaid on top of the pages instead of
+ * pushing them, so the journal doesn't change size. The module script drives it in phases, through classes:
+ * - .smaller-journals-peek: the sidebar leaves the flow and overlays the pages. Its contents keep the collapsed
+ *   layout, pinned to the left, so they don't move while it widens.
+ * - .smaller-journals-peek-open: the sidebar is at its expanded width.
+ * - .smaller-journals-peek-content: the contents switch to the expanded layout, fading in.
+ * - .smaller-journals-peek-leaving: the contents fade out before going back to the collapsed layout.
+ * The journal gets .smaller-journals-peeking meanwhile, to keep the room of the collapsed sidebar.
+ */
+/*
+ * With the peek enabled, the collapsed sidebar hides its expand button and its footer (previous / next page):
+ * they show while peeking.
+ */
+body.smaller-journals-sidebar-peek
+    .application.sheet.journal-entry:not(.expanded)
+    .journal-sidebar:not(.smaller-journals-peek-content) {
+    search .collapse-toggle,
+    .action-buttons {
+        display: none;
+    }
+}
+
+@keyframes smaller-journals-fade-in {
+    from {
+        opacity: 0;
+    }
+}
+
+.application.sheet.journal-entry.smaller-journals-peeking > .window-content {
+    position: relative;
+    padding-left: var(--sidebar-width-collapsed);
+}
+
+.application.sheet.journal-entry:not(.expanded)
+    > .window-content
+    > .journal-sidebar.smaller-journals-peek {
+    position: absolute;
+    inset: 0 auto 0 0;
+    z-index: 10;
+    width: var(--sidebar-width-collapsed);
+    transition:
+        width 80ms ease-out,
+        box-shadow 80ms ease-out;
+
+    &.smaller-journals-peek-open {
+        width: var(--sidebar-width-expanded);
+        box-shadow: 4px 0 12px rgba(0, 0, 0, 0.6);
+    }
+
+    // Opaque base under the sidebar's own background (often translucent), so the pages don't show through.
+    &::before {
+        content: '';
+        position: absolute;
+        inset: 0;
+        z-index: -1;
+        background: var(--color-cool-5);
+    }
+
+    > * {
+        transition: opacity 60ms ease-out;
+    }
+
+    &.smaller-journals-peek-leaving > * {
+        opacity: 0;
+    }
+
+    // Collapsed layout pinned to the left while the sidebar widens or narrows.
+    &:not(.smaller-journals-peek-content) {
+        > search {
+            width: calc(var(--sidebar-width-collapsed) - 16px);
+        }
+
+        > .action-buttons {
+            width: var(--sidebar-width-collapsed);
+        }
+
+        .toc li.category::after {
+            width: var(--sidebar-width-collapsed);
+        }
+    }
+
+    .page-heading {
+        justify-content: flex-start;
+    }
+
+    // Expanded layout: undo core's collapsed rules.
+    &.smaller-journals-peek-content {
+        > * {
+            animation: smaller-journals-fade-in 70ms ease-out;
+        }
+
+        search {
+            input {
+                display: block;
+            }
+
+            .toggle-search-mode,
+            .lock-mode {
+                display: flex;
+            }
+
+            .collapse-toggle {
+                order: 4;
+            }
+        }
+
+        .page-heading {
+            .page-title,
+            .page-ownership {
+                display: block;
+            }
+        }
+
+        .toc li.category {
+            strong {
+                display: inline-block;
+            }
+
+            &::after {
+                content: none;
+            }
+        }
+
+        .toc .active ol.headings {
+            display: block;
+        }
+
+        .action-buttons {
+            justify-content: normal;
+            padding: 8px;
+            gap: 6px;
+
+            button.create {
+                display: flex;
+                min-width: 0;
+                white-space: nowrap;
+
+                span {
+                    min-width: 0;
+                    overflow: hidden;
+                    text-overflow: ellipsis;
+                }
+            }
+        }
+    }
 }
